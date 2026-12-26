@@ -68,4 +68,4 @@ No sound: look at `arecord -l` and `aplay -l`, then write the right names into `
 
 ## Finish
 
-Tell me in five short lines: what is installed, where my lectures are, how to add new ones (copy the file into its chapter folder, nothing else), how to switch the box off safely (`sudo poweroff`, wait for the green light, then pull the plug), and what is still missing. Then say: "Box ready. Ab teesra prompt DeepSeek Harness ko do."
+Tell me in five short lines: what is installed, where my lectures are, how to add new ones (copy the file into its chapter folder, nothing else), how to switch the box off safely (`sudo poweroff`, wait for the green light, then pull the plug), and what is still missing. Then say: "Box ready. Ab teesra prompt bhi mujhe do."

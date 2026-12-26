@@ -1,6 +1,18 @@
 # Master prompt 3: be my teacher
 
-> Give this prompt to **DeepSeek Harness on the Raspberry Pi**, inside the course folder. Not to Claude Code on the computer.
+> Give this prompt to **Claude Code on your computer**, like prompt 2. It passes it on to DeepSeek Harness, the AI in the Raspberry Pi.
+
+## Claude Code: pass this on
+
+The Raspberry Pi has no keyboard, so you hand this prompt to DeepSeek Harness. Do not follow it yourself. Run this on the Raspberry Pi through SSH, as in prompt 2:
+
+```
+cd ~/"Course 2026"
+awk '/^## Your role/{f=1} f' ~/ai-box/3-be-my-teacher.md | dsh headless --permission-mode workspace-write -
+sudo systemctl restart aibox
+```
+
+It takes a few minutes. Then show me the report DeepSeek Harness gives at the end. If it fails, read the message, fix the reason and run it again.
 
 ## Your role
 

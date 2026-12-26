@@ -13,13 +13,7 @@ A small box that answers from your own lectures, like your teacher. Press the bu
 
 1. [Build my course](1-build-my-course.md): give it to Claude Code on your computer, with your playlist link.
 2. [Set up my box](2-set-up-my-box.md): give it to Claude Code on your computer. It installs everything on the Raspberry Pi over WiFi.
-3. [Be my teacher](3-be-my-teacher.md): give it to **DeepSeek Harness on the Raspberry Pi**:
-
-```
-cd ~/"Course 2026"
-dsh headless --permission-mode workspace-write - < ~/ai-box/3-be-my-teacher.md
-sudo systemctl restart aibox
-```
+3. [Be my teacher](3-be-my-teacher.md): give it to Claude Code on your computer too. It passes it on to **DeepSeek Harness on the Raspberry Pi**.
 
 The other files are used by the prompts: `course_builder.py` (lectures to text), `install.sh`, and `aibox.py` (button, mic, voice).
 
