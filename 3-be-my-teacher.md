@@ -9,10 +9,10 @@ The Raspberry Pi has no keyboard, so you hand this prompt to DeepSeek Harness. D
 ```
 cd ~/"Course 2026"
 awk '/^## Your role/{f=1} f' ~/ai-box/3-be-my-teacher.md | dsh headless --permission-mode workspace-write -
-sudo systemctl restart aibox
+sudo -n systemctl restart aibox
 ```
 
-It takes a few minutes. Then show me the report DeepSeek Harness gives at the end. If it fails, read the message, fix the reason and run it again.
+It takes a few minutes. The last line starts the box; the installer has allowed it without a password. Then show me the report DeepSeek Harness gives at the end. If it fails, read the message, fix the reason and run it again.
 
 ## Your role
 

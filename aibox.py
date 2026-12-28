@@ -7,7 +7,10 @@
   venv/bin/python aibox.py sound       record three seconds and play them back
   venv/bin/python aibox.py button      wait for one press of the button
   venv/bin/python aibox.py chat        the same conversation, by typing
+
+Press the button while it speaks: it stops and listens. Hold it for five seconds: the box switches itself off.
 """
+import fcntl
 import getpass
 import io
 import json
@@ -15,6 +18,7 @@ import os
 import queue
 import random
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -77,7 +81,7 @@ def speaker():
     return f"sysdefault:CARD={names[0]}"
 
 
-def listen(longest=15, patience=8):
+def listen(longest=15, patience=8, stop=None):
     """Records one sentence: starts when you speak, ends when you are silent. None if nobody spoke."""
     import numpy as np
     import sherpa_onnx as so
@@ -92,6 +96,8 @@ def listen(longest=15, patience=8):
             raw = mic.stdout.read(1024)
             if len(raw) < 1024:
                 raise RuntimeError("The microphone stopped. Try: venv/bin/python aibox.py sound")
+            if stop and stop.is_set():
+                return None
             vad.accept_waveform(np.frombuffer(raw, np.int16).astype(np.float32) / 32768)
             if not vad.empty():
                 return (np.array(vad.front.samples) * 32767).astype(np.int16).tobytes()
@@ -121,33 +127,46 @@ class Voice:
         return (np.clip(a.samples, -1, 1) * 32000).astype(np.int16).tobytes()
 
     def say(self, text, stop=None):
-        """Returns False if the button stopped it."""
-        parts = sentences(text)
-        ready = queue.Queue()
-        threading.Thread(target=lambda: [ready.put(self.make(p)) for p in parts] + [ready.put(None)], daemon=True).start()
-        rate = self.tts.sample_rate
+        """Returns False if the button stopped it. self.heard is then the sentence it was cut in."""
+        parts, self.heard, rate = sentences(text), "", self.tts.sample_rate
+        quiet, ready, cut = b"\0\0" * (rate // 10), queue.Queue(), threading.Event()
+        ready.put(("", quiet * 7))  # a TV swallows the first half second
+
+        def make_all():
+            for p in parts:
+                if cut.is_set():  # nobody will hear the rest
+                    return
+                ready.put((p, self.make(p)))
+            ready.put(("".join(parts[-1:]), None))
+
+        threading.Thread(target=make_all, daemon=True).start()
         tv = subprocess.Popen(["aplay", "-q", "-D", speaker(), "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", str(rate)],
                               stdin=subprocess.PIPE)
-        quiet = b"\0\0" * (rate // 10)
+        fcntl.fcntl(tv.stdin, fcntl.F_SETPIPE_SZ, 8192)  # never far ahead of the TV, so the button cuts at once
         try:
-            tv.stdin.write(quiet * 7)  # a TV swallows the first half second
             while True:
                 try:
-                    sound = ready.get(timeout=0.08)
+                    self.heard, sound = ready.get(timeout=0.08)
                 except queue.Empty:
                     sound = quiet
                 if sound is None:
                     break
                 for i in range(0, len(sound), len(quiet)):
                     if stop and stop.is_set():
-                        tv.kill()
                         return False
                     tv.stdin.write(sound[i:i + len(quiet)])
+                    tv.stdin.flush()
             tv.stdin.close()
-            return tv.wait() == 0
+            while tv.poll() is None:  # the last words are still on their way to the TV
+                if stop and stop.is_set():
+                    return False
+                time.sleep(0.05)
+            return tv.returncode == 0
         except BrokenPipeError:
             raise RuntimeError("The speaker does not answer. Try: venv/bin/python aibox.py sound") from None
         finally:
+            cut.set()
+            tv.kill()
             tv.wait()
 
 
@@ -163,7 +182,8 @@ def beep():
 
 
 def play(sound, rate=RATE):
-    subprocess.run(["aplay", "-q", "-D", speaker(), "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", str(rate)], input=sound, check=True)
+    subprocess.run(["aplay", "-q", "-D", speaker(), "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", str(rate)],
+                   input=sound, check=True, timeout=15)
 
 
 def plain(text):
@@ -216,8 +236,13 @@ class Teacher:
                 say_at.pop(0)
                 waiting()
             if time.time() > end or (stop and stop.is_set()):
-                p.kill()
-                self.session = None
+                p.terminate()  # it closes the conversation properly, so the next question goes on from here
+                reader.join(6)
+                if reader.is_alive():
+                    p.kill()
+                    self.session = None
+                elif m := re.search(r'"sessionId":\s*"([^"]+)"', out[0]):
+                    self.session, self.last = m[1], time.time()
                 return None
         events = [json.loads(x) for x in out[0].splitlines() if x.startswith("{")]
         final = next((e for e in reversed(events) if e.get("type") == "final"), {})
@@ -277,15 +302,17 @@ def show(answer="", question="", lecture=""):
 
 
 # ---------- commands ----------
-def talk(voice, teacher, pressed):
+def talk(voice, teacher, pressed, off):
     """One conversation: goes on without the button for as long as the teacher asks and you answer."""
     first = True
-    while True:
+    while not off.is_set():
         beep()
         show("बोलो, मैं सुन रहा हूँ।")
-        sound = listen(patience=8 if first else 12)
+        sound = listen(patience=8 if first else 12, stop=off)
         pressed.clear()
-        question = to_text(sound) if sound else ""
+        question = to_text(sound) if sound and not off.is_set() else ""
+        if off.is_set():
+            return None
         if not question:
             show("बटन दबाओ और पूछो।")
             return voice.say("कुछ सुनाई नहीं दिया। बटन दबाकर फिर बोलो।", pressed) if first else None
@@ -296,7 +323,8 @@ def talk(voice, teacher, pressed):
         if answer:
             print(f"Teacher ({time.time() - start:.0f} s, {teacher.lecture}):", answer)
             show(answer, question, teacher.lecture)
-            voice.say(answer, pressed)
+            if voice.say(answer, pressed) is False and pressed.is_set():
+                teacher.unheard = voice.heard  # the teacher learns how far you listened
         if pressed.is_set():  # you pressed while it was thinking or speaking: it stops and listens
             pressed.clear()
         elif not answer or not answer.rstrip().endswith("?"):
@@ -306,24 +334,54 @@ def talk(voice, teacher, pressed):
 
 def run():
     from gpiozero import Button
-    pressed = threading.Event()
-    button = Button(int(settings()["BUTTON"]), bounce_time=0.05)
-    button.when_pressed = pressed.set
+    alone()
+    pressed, off, goodbye = threading.Event(), threading.Event(), []
+
+    def switch_off():
+        """Runs beside everything else, so it works while the box waits, listens, thinks or speaks."""
+        off.set()
+        pressed.set()
+        show("बंद हो रहा हूँ।")
+        for _ in range(10):  # the speaker is free as soon as the last sentence is cut
+            try:
+                play(goodbye[0], voice.tts.sample_rate)
+                break
+            except Exception:
+                time.sleep(0.5)
+        if subprocess.run(["sudo", "-n", "/usr/bin/systemctl", "poweroff"]).returncode:
+            print("Problem: the box may not switch itself off. Run install.sh again.")
+            show("बंद नहीं हुआ। install.sh फिर से चलाओ।")
+            off.clear()
+
+    button = Button(int(settings()["BUTTON"]), bounce_time=0.05, hold_time=5)
+    button.when_pressed, button.when_held = pressed.set, switch_off
     voice, teacher = Voice(), Teacher()
+    goodbye.append(b"\0\0" * (voice.tts.sample_rate // 2) + voice.make("बंद हो रहा हूँ।"))
     show("बटन दबाओ और पूछो।")
-    voice.say("मैं तैयार हूँ। बटन दबाओ और पूछो।")
+    voice.say("मैं तैयार हूँ। बटन दबाओ और पूछो।", off)
     print("Ready. Press the button and ask.")
     while True:
         pressed.wait()
         pressed.clear()
         try:
-            talk(voice, teacher, pressed)
+            talk(voice, teacher, pressed, off)
         except Exception as e:  # the box must never stop because of one bad question
             print("Problem:", e)
             try:
                 voice.say("अभी जवाब नहीं आ पाया। इंटरनेट देखो और फिर पूछो।", pressed)
             except Exception as e:
                 print("Problem:", e)
+
+
+def alone(test=False):
+    """Only one program can hold the button and the mic. For a test the running box steps aside, then it comes back by itself."""
+    if test:
+        pid = int(subprocess.run(["systemctl", "show", "-p", "MainPID", "--value", "aibox"], capture_output=True, text=True).stdout or 0)
+        if pid:
+            print("The box steps aside for this test.", flush=True)
+            os.kill(pid, signal.SIGTERM)
+            time.sleep(1)
+    fcntl.flock(os.open(HERE, os.O_RDONLY), fcntl.LOCK_EX)
 
 
 def key():
@@ -374,7 +432,7 @@ def resample(voice, text):
 
 
 def sound():
-    print("Microphone:", microphone(), "\nSpeaker:   ", speaker(), "\nSpeak now for three seconds...")
+    print("Microphone:", microphone(), "\nSpeaker:   ", speaker(), "\nSpeak now for three seconds...", flush=True)
     r = subprocess.run(["arecord", "-q", "-D", microphone(), "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", str(RATE), "-d", "3"],
                        capture_output=True, check=True).stdout
     import numpy as np
@@ -391,16 +449,19 @@ def chat():
 
 def wait_button():
     from gpiozero import Button
-    print("Press the button (20 seconds)...")
+    print("Press the button (20 seconds)...", flush=True)
     print("The button works." if Button(int(settings()["BUTTON"])).wait_for_press(20) else "No press seen. Power off, then check pin 11 and pin 9.")
 
 
 if __name__ == "__main__":
     a = sys.argv[1:]
     todo = {"key": key, "check": check, "sound": sound, "button": wait_button, "chat": chat}
+    os.chdir(HERE)  # the button library needs a folder it may write to
     if not a:
         run()
     elif a[0] in todo:
+        if a[0] in ("check", "sound", "button"):
+            alone(test=True)
         todo[a[0]]()
     else:
         print(__doc__)
